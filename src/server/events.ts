@@ -3,9 +3,22 @@ import { canonicalLocation, getSettings, poolCredentials } from './admin'
 import { base64url, equalDigest, fromBase64url, signCursor, utf8 } from './crypto'
 import { asRecord } from './http'
 import type { Env } from './http'
-import { MCP_WEATHER_ALERT_EVENT, McpEventError } from './mcp'
-import type { McpEventInput, McpEventPage } from './mcp'
 import { queryQweather } from './qweather'
+
+export const WEATHER_ALERT_EVENT = 'weather.alert.issued'
+
+export type WeatherEventInput = {
+  location: string
+  cursor: string | null
+  maxAgeMs?: number
+  maxEvents?: number
+}
+
+export class WeatherEventInputError extends Error {
+  constructor(message: string, readonly data?: { locations: string[] }) {
+    super(message)
+  }
+}
 
 const retention = 7 * 24 * 60 * 60 * 1000
 type EventRow = { id: number; alert_id: string; timestamp: string; observed_at: number; payload: string }
@@ -17,18 +30,18 @@ async function encodeCursor(env: Env, cursor: Cursor) {
 }
 
 async function decodeCursor(env: Env, cursor: string, location: string, principal: string) {
-  if (!/^[\w-]{1,512}\.[\w-]{43}$/.test(cursor)) throw new McpEventError(-32602, 'Invalid event cursor.')
+  if (!/^[\w-]{1,512}\.[\w-]{43}$/.test(cursor)) throw new WeatherEventInputError('Invalid event cursor.')
   const [data, mac] = cursor.split('.')
-  if (!equalDigest(mac, await signCursor(env, data))) throw new McpEventError(-32602, 'Invalid event cursor.')
+  if (!equalDigest(mac, await signCursor(env, data))) throw new WeatherEventInputError('Invalid event cursor.')
   const parsed = JSON.parse(new TextDecoder().decode(fromBase64url(data))) as Cursor
-  if (parsed.location !== location || parsed.principal !== principal) throw new McpEventError(-32602, 'Event cursor belongs to another location or grant.')
+  if (parsed.location !== location || parsed.principal !== principal) throw new WeatherEventInputError('Event cursor belongs to another location or grant.')
   return parsed
 }
 
-export async function pollWeatherEvents(env: Env, principal: string, locations: string[], intervalMinutes: number, input: McpEventInput): Promise<McpEventPage> {
+export async function pollWeatherEvents(env: Env, principal: string, locations: string[], intervalMinutes: number, input: WeatherEventInput) {
   const pollInterval = intervalMinutes * 60_000
   const location = canonicalLocation(input.location)
-  if (!location || !locations.includes(location)) throw new McpEventError(-32602, 'This coordinate is not monitored for weather events.', { locations })
+  if (!location || !locations.includes(location)) throw new WeatherEventInputError('This coordinate is not monitored for weather events.', { locations })
   const now = Date.now()
   const cutoff = now - Math.min(retention, input.maxAgeMs ?? retention)
   const latest = await env.DB.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM weather_events WHERE location = ?').bind(location).first<number>('id') ?? 0
@@ -47,7 +60,7 @@ export async function pollWeatherEvents(env: Env, principal: string, locations: 
   const hasMore = rows.results.length > limit
   const last = events.at(-1)
   return {
-    events: events.map(row => ({ eventId: row.alert_id, name: MCP_WEATHER_ALERT_EVENT, timestamp: row.timestamp, data: JSON.parse(row.payload) })),
+    events: events.map(row => ({ eventId: row.alert_id, name: WEATHER_ALERT_EVENT, timestamp: row.timestamp, data: JSON.parse(row.payload) })),
     cursor: await encodeCursor(env, { location, principal, id: hasMore && last ? last.id : Math.max(previous.id, latest), since: hasMore && last ? last.observed_at : now }),
     truncated: previous.since < now - retention || Boolean(expired), hasMore, nextPollMs: pollInterval,
   }

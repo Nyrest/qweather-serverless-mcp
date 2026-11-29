@@ -48,7 +48,9 @@ const json = (path, method, data, headers) => request(path, {
 const form = (path, data, headers) => request(path, { method: 'POST', body: new URLSearchParams(data), headers })
 const admin = (path, data, method = 'POST') => json(`/admin/${path}`, method, data, { Cookie: cookie, Origin: origin })
 const version = '2026-07-28'
-const rpc = (method, params = {}, key = token, header = 'X-API-Key') => json('/mcp', 'POST', {
+const skillUri = 'skill://qweather/SKILL.md'
+const eventsExtension = 'io.modelcontextprotocol/events'
+const rpc = (method, params = {}, key = token, header = 'X-API-Key', headers = {}) => json('/mcp', 'POST', {
   jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: {
     'io.modelcontextprotocol/protocolVersion': version,
     'io.modelcontextprotocol/clientInfo': { name: 'smoke', version: '1' },
@@ -56,8 +58,12 @@ const rpc = (method, params = {}, key = token, header = 'X-API-Key') => json('/m
   } },
 }, {
   'MCP-Protocol-Version': version, 'Mcp-Method': method, [header]: header === 'Authorization' ? `Bearer ${key}` : key,
-  'CF-Connecting-IP': '203.0.113.5', ...(params.name ? { 'Mcp-Name': params.name } : {}),
+  'CF-Connecting-IP': '203.0.113.5',
+  ...(params.name ? { 'Mcp-Name': params.name } : {}),
+  ...(method === 'resources/read' ? { 'Mcp-Name': params.uri } : {}),
+  ...headers,
 })
+const legacyRpc = (body, headers) => json('/mcp', 'POST', body, { 'CF-Connecting-IP': '203.0.113.5', ...headers })
 let cookie
 let token
 
@@ -109,15 +115,37 @@ try {
   await expect(await request('/api/prohibited', { headers: proxyHeaders }), 404)
   assert.match((await expect(await request('/mcp'), 401)).headers.get('WWW-Authenticate'), /oauth-protected-resource\/mcp/)
   assert.equal((await (await request('/.well-known/oauth-protected-resource/mcp')).json()).resource, resource)
+  await expect(await rpc('tools/list', {}, token, 'X-API-Key', { Origin: 'http://gateway.example.test' }), 403)
+  const mismatch = await expect(await rpc('tools/list', {}, token, 'X-API-Key', { 'Mcp-Method': 'resources/list' }), 400)
+  assert.equal((await mismatch.json()).error.code, -32020)
+  await expect(await legacyRpc({ jsonrpc: '2.0', id: 1, method: 'ping', params: { padding: 'x'.repeat(128 * 1024) } }, proxyHeaders), 413)
 
   const discovery = await (await expect(await rpc('server/discover'), 200)).json()
   assert.equal(discovery.result.cacheScope, 'private')
   assert(discovery.result.ttlMs > 0)
+  assert.equal(discovery.result.capabilities.extensions?.[eventsExtension], undefined)
   const scopedList = await (await expect(await rpc('tools/list'), 200)).json()
-  assert.equal(scopedList.result.tools.length, 2)
-  const weather = await (await expect(await rpc('tools/call', { name: 'get_city_current_weather', arguments: { location: '101010100' } }), 200)).json()
+  assert.deepEqual(scopedList.result.tools.map(tool => tool.name).sort(), [...access.tools].sort())
+  const deniedTool = await rpc('tools/call', { name: 'get_daily_forecast', arguments: { location: '103.85,1.29', days: 3 } })
+  assert.equal((await deniedTool.json()).error?.code, -32602)
+  const weather = await (await expect(await rpc('tools/call', { name: 'get_city_current_weather', arguments: { location: ' 101010100 ' } }), 200)).json()
   assert.equal(weather.result.structuredContent.now.temp, '24')
+  assert.deepEqual(JSON.parse(weather.result.content[0].text), weather.result.structuredContent)
   assert.equal(currentRequests, 1)
+
+  const skillList = (await (await expect(await rpc('skills/list'), 200)).json()).result
+  const [skill] = skillList.skills
+  assert.equal(skill.uri, skillUri)
+  assert.equal(skill.frontmatter.name, 'qweather')
+  const skillDetails = (await (await expect(await rpc('skills/get', { uri: skillUri }), 200)).json()).result
+  assert.deepEqual(skillDetails.skill, skill)
+  const directory = (await (await expect(await rpc('resources/directory/read', { uri: 'skill://qweather' }), 200)).json()).result
+  assert(directory.resources.some(entry => entry.uri === skillUri))
+  const skillFile = (await (await expect(await rpc('resources/read', { uri: skillUri }), 200)).json()).result.contents[0]
+  const [publishedFile] = skill.resources
+  assert.equal(skillFile.uri, publishedFile.uri)
+  assert.equal(Buffer.byteLength(skillFile.text), publishedFile.size)
+  assert.equal(`sha256:${createHash('sha256').update(skillFile.text).digest('hex')}`, publishedFile.digest)
 
   assert.equal(JSON.parse(configResponse).schedule, null)
   await expect(await admin('events/run', {}), 409)
@@ -132,9 +160,25 @@ try {
   assert.equal(new Date(next).getUTCMinutes(), 0)
   const lastDiscovery = await (await expect(await rpc('server/discover'), 200)).json()
   assert.equal(lastDiscovery.result.ttlMs, 0)
+  assert.deepEqual(lastDiscovery.result.capabilities.extensions[eventsExtension], {})
   await expect(await proxy({ headers: proxyHeaders }), 200)
   assert.equal(currentRequests, 2)
+  const legacyToolCall = {
+    jsonrpc: '2.0', method: 'tools/call', params: { name: 'get_city_current_weather', arguments: { location: '101010100' } },
+  }
+  await expect(await legacyRpc([{ ...legacyToolCall, id: 1 }, { ...legacyToolCall, id: 2 }], proxyHeaders), 400)
+  assert.equal(currentRequests, 2)
+
   const event = { name: 'weather.alert.issued', arguments: { location: '103.85,1.29' } }
+  const weatherOnly = (await (await expect(await admin('tokens', {
+    ...access, name: 'Weather-only smoke token', tools: ['get_city_current_weather'],
+  }), 200)).json()).token
+  const weatherOnlyDiscovery = (await (await expect(await rpc('server/discover', {}, weatherOnly), 200)).json()).result
+  assert.equal(weatherOnlyDiscovery.capabilities.extensions?.[eventsExtension], undefined)
+  const deniedEvent = await rpc('events/poll', event, weatherOnly)
+  assert.equal((await deniedEvent.json()).error?.code, -32024)
+  const mismatchedEvent = await rpc('events/poll', event, token, 'X-API-Key', { 'Mcp-Name': 'other.event' })
+  assert.equal((await mismatchedEvent.json()).error?.code, -32020)
   const initial = (await (await expect(await rpc('events/poll', event), 200)).json()).result
   assert.deepEqual(initial.events, [])
   assert.equal(initial.nextPollMs, 3_600_000)
@@ -187,7 +231,38 @@ try {
   assert.equal(limitedList.result.tools.length, 2)
   const authorized = await grant(credentials)
   const full = await (await expect(await rpc('tools/list', {}, authorized.access_token, 'Authorization'), 200)).json()
+  assert.equal(full.result.tools.length, 16)
   assert(full.result.nextCursor)
+  const nextPageParams = { cursor: full.result.nextCursor }
+  const nextPage = await (await expect(await rpc('tools/list', nextPageParams, authorized.access_token, 'Authorization'), 200)).json()
+  assert.equal(nextPage.result.nextCursor, undefined)
+  const fullToolNames = [...full.result.tools, ...nextPage.result.tools].map(tool => tool.name)
+  assert.deepEqual([...fullToolNames].sort(), settings.tools.map(tool => tool.name).sort())
+  const deniedCursor = await rpc('tools/list', nextPageParams)
+  assert.equal((await deniedCursor.json()).error?.code, -32602)
+
+  const legacyHeaders = { Authorization: `Bearer ${authorized.access_token}` }
+  const legacyVersion = '2025-11-25'
+  const legacyInitialize = await expect(await legacyRpc({
+    jsonrpc: '2.0', id: 'legacy-init', method: 'initialize',
+    params: { protocolVersion: legacyVersion, clientInfo: { name: 'smoke', version: '1' }, capabilities: {} },
+  }, { ...legacyHeaders, Accept: 'application/json' }), 200)
+  const initialized = await legacyInitialize.json()
+  assert.equal(initialized.id, 'legacy-init')
+  assert.equal(initialized.result.protocolVersion, legacyVersion)
+  assert.equal(initialized.result.serverInfo.name, 'qweather-serverless-mcp')
+  const legacySessionHeaders = { ...legacyHeaders, 'MCP-Protocol-Version': legacyVersion }
+  await expect(await legacyRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }, legacySessionHeaders), 202)
+  const legacyList = await (await expect(await legacyRpc({
+    jsonrpc: '2.0', id: 'legacy-list', method: 'tools/list',
+  }, legacySessionHeaders), 200)).json()
+  assert.equal(legacyList.id, 'legacy-list')
+  assert.equal(legacyList.result.nextCursor, undefined)
+  assert.deepEqual(legacyList.result.tools.map(tool => tool.name), fullToolNames)
+  const legacyWeather = (await (await expect(await legacyRpc({ ...legacyToolCall, id: 'legacy-weather' }, legacySessionHeaders), 200)).json()).result
+  assert.equal(legacyWeather.structuredContent.now.temp, '24')
+  assert.deepEqual(JSON.parse(legacyWeather.content[0].text), legacyWeather.structuredContent)
+
   const refresh = { grant_type: 'refresh_token', client_id, resource, refresh_token: authorized.refresh_token }
   const rotated = await (await expect(await form('/oauth/token', refresh), 200)).json()
   assert.notEqual(rotated.refresh_token, authorized.refresh_token)

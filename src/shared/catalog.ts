@@ -1,13 +1,13 @@
 type Scalar = string | number | boolean
 
-export interface JsonSchema {
+export type JsonSchema = {
   type: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean'
   description?: string
   properties?: Record<string, JsonSchema>
   required?: string[]
   additionalProperties?: boolean
   items?: JsonSchema
-  enum?: readonly Scalar[]
+  enum?: Scalar[]
   pattern?: string
   minimum?: number
   maximum?: number

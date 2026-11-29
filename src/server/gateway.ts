@@ -4,7 +4,8 @@ import { getSettings, poolCredentials, tokenPolicy } from './admin'
 import { pollWeatherEvents } from './events'
 import { HttpError, json, requireMethod } from './http'
 import type { Env } from './http'
-import { handleMcp, McpToolError, validateMcpOrigin } from './mcp'
+import { handleMcp } from './mcp'
+import { McpToolError } from './mcp-tools'
 import { authorizeMcp, oauthChallenge, readApiToken } from './oauth'
 import { queryQweather } from './qweather'
 
@@ -28,7 +29,8 @@ async function limitRequests(request: Request, env: Env, id: string) {
 }
 
 export async function mcp(request: Request, env: Env) {
-  if (!validateMcpOrigin(request)) return json({ error: 'Invalid MCP request origin.' }, 403)
+  const origin = request.headers.get('Origin')
+  if (origin !== null && origin !== new URL(request.url).origin) return json({ error: 'Invalid MCP request origin.' }, 403)
   const key = readApiToken(request)
   if (!key) return oauthChallenge(request, 401)
   const policy = await authorizeMcp(env, request, key)
