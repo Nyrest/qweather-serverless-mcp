@@ -2,12 +2,13 @@ import { env as bindings, waitUntil } from 'cloudflare:workers'
 import { RequestValidationError, resolveProxy, resolveTool } from '../shared/catalog'
 import { getSettings, poolCredentials, tokenPolicy } from './admin'
 import { pollWeatherEvents } from './events'
-import { HttpError, json, requireMethod } from './http'
+import { HttpError, json, requestIp, requireMethod } from './http'
 import type { Env } from './http'
 import { handleMcp } from './mcp'
 import { McpToolError } from './mcp-tools'
 import { authorizeMcp, oauthChallenge, readApiToken } from './oauth'
 import { queryQweather } from './qweather'
+import { subscribeWeatherWebhook, unsubscribeWeatherWebhook } from './weather-webhooks'
 
 export function endpoint(handler: (request: Request, env: Env, path: string) => Promise<Response>) {
   return async ({ request }: { request: Request }) => {
@@ -38,10 +39,18 @@ export async function mcp(request: Request, env: Env) {
   if (!policy.mcpAccess) return oauthChallenge(request, 403)
   await limitRequests(request, env, policy.id)
   const settings = await getSettings(env)
+  const resource = new URL('/mcp', request.url).href
+  const owner = { principal: JSON.stringify([resource, policy.id, policy.oauthGrant]), resource,
+    tokenId: policy.tokenId, oauthGrant: policy.oauthGrant, sourceIp: requestIp(request) }
   return handleMcp(request, {
     allowedTools: policy.tools,
     cacheEnabled: settings.cacheEnabled,
     events: settings.eventsEnabled ? input => pollWeatherEvents(env, policy.id, settings.eventLocations, settings.eventInterval, input) : undefined,
+    webhook: settings.eventsEnabled && settings.eventLocations.length > 0 ? {
+      locations: settings.eventLocations,
+      subscribe: (location, url, secret, ttlMs) => subscribeWeatherWebhook(env, owner, location, url, secret, ttlMs),
+      unsubscribe: (location, url) => unsubscribeWeatherWebhook(env, owner, location, url),
+    } : undefined,
     callTool: async (name, args, signal) => {
       const resolved = resolveTool(name, args)
       const result = await queryQweather(env, resolved, {

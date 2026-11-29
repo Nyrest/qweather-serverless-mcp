@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "qweather-serverless-mcp",
   "compatibility_date": "2026-11-29",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "main": "./src/worker.ts",
   "keep_vars": true,
   "d1_databases": [{ "binding": "DB", "database_name": "qweather-mcp" }],
@@ -14,5 +14,14 @@
     { "name": "AUTH_LIMIT", "namespace_id": "1001", "simple": { "limit": 12, "period": 60 } },
     { "name": "REQUEST_LIMIT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }
   ],
+  // Workers Builds uses this block for branch Previews. Bind DB and CACHE in
+  // Previews Base to test resources only; never copy production storage IDs.
+  "previews": {
+    "durable_objects": { "bindings": [{ "name": "SCHEDULER", "class_name": "EventScheduler" }] },
+    "ratelimits": [
+      { "name": "AUTH_LIMIT", "namespace_id": "11001", "simple": { "limit": 12, "period": 60 } },
+      { "name": "REQUEST_LIMIT", "namespace_id": "11002", "simple": { "limit": 120, "period": 60 } }
+    ]
+  },
   "observability": { "enabled": true, "logs": { "invocation_logs": false } }
 }

@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { getSettings } from './admin'
 import { runEventPoll, type EventPollSummary } from './events'
+import { dispatchWeatherWebhooks } from './weather-webhooks'
 import type { Env } from './http'
 
 /** Allowed polling intervals in minutes. Each divides a day so slots stay aligned to local midnight. */
@@ -95,6 +96,8 @@ export class EventScheduler extends DurableObject<Env> {
     let lastRun: LastRun
     try {
       const summary = await runEventPoll(this.env, promise => this.ctx.waitUntil(promise))
+      const settings = await getSettings(this.env)
+      if (settings.eventsEnabled) await dispatchWeatherWebhooks(this.env, settings.eventLocations)
       lastRun = { at, ok: summary.failures === 0, durationMs: Date.now() - at, ...summary }
     } catch (error) {
       console.error('Scheduled weather event poll failed.', error instanceof Error ? error.message : 'UnknownError')
