@@ -4,7 +4,7 @@ import {
 } from '@modelcontextprotocol/server'
 import { asRecord, json } from './http'
 import { registerWeatherEvents } from './mcp-events'
-import type { PollWeatherEvents } from './mcp-events'
+import type { PollWeatherEvents, WeatherWebhookMethods } from './mcp-events'
 import { registerQWeatherSkill } from './mcp-skills'
 import { registerWeatherTools } from './mcp-tools'
 import type { WeatherToolOptions } from './mcp-tools'
@@ -17,6 +17,7 @@ const BODY_LIMIT = 128 * 1024
 type McpOptions = WeatherToolOptions & {
   cacheEnabled: boolean
   events?: PollWeatherEvents
+  webhook?: WeatherWebhookMethods
 }
 
 async function createServer(options: McpOptions, modern: boolean) {
@@ -36,9 +37,9 @@ async function createServer(options: McpOptions, modern: boolean) {
   })
   registerWeatherTools(server.server, options, modern)
   await registerQWeatherSkill(server, modern, resourceCache.ttlMs)
-  if (modern && options.events) {
+  if ((modern && options.events) || options.webhook) {
     const canReadAlerts = !options.allowedTools || options.allowedTools.includes('get_weather_alerts')
-    registerWeatherEvents(server.server, options.events, canReadAlerts)
+    registerWeatherEvents(server.server, modern ? options.events : undefined, options.webhook, canReadAlerts)
   }
   return server
 }
@@ -86,7 +87,7 @@ export async function handleMcp(request: Request, options: McpOptions) {
   if (!asRecord(body)) return rpcError(ProtocolErrorCode.InvalidRequest, 'Expected a single JSON-RPC message', 400)
   if (await isLegacyRequest(request, body)) return withMcpHeaders(await serveLegacy(request, body, options))
 
-  // Weather events are polled. This endpoint does not maintain subscription streams.
+  // Webhooks are persisted separately; no streaming subscriptions are maintained.
   const handler = createMcpHandler(() => createServer(options, true), { legacy: 'reject', maxSubscriptions: 0 })
   const response = await handler.fetch(request, { parsedBody: body })
   return withMcpHeaders(response)

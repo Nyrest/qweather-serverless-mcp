@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
@@ -10,19 +10,43 @@ const setupKey = randomBytes(32).toString('base64url')
 const apiKey = randomBytes(16).toString('hex')
 let currentRequests = 0
 let throttledRequests = 0
+const callback = 'https://webhook.example.com/mcp-events/callback'
+const signingSecret = `whsec_${randomBytes(32).toString('base64')}`
+const webhookCalls = []
+let callbackStatus = 204
+let alertSequence = 1
 const mf = new Miniflare(convertV4MiniflareOptions({
   modules: [config.main, ...assetModules.map(file => `assets/${file}`)].map(path => ({ type: 'ESModule', path: resolve('dist/server', path) })),
   modulesRoot: resolve('dist/server'),
   compatibilityDate: config.compatibility_date,
   compatibilityFlags: config.compatibility_flags,
-  bindings: { SETUP_KEY: setupKey },
+  bindings: { SETUP_KEY: setupKey, DOTS_WEBHOOK_ORIGINS: new URL(callback).origin },
   d1Databases: { DB: 'smoke-db' },
   kvNamespaces: { CACHE: 'smoke-cache' },
   durableObjects: { SCHEDULER: { className: 'EventScheduler', useSQLite: true } },
   ratelimits: Object.fromEntries(config.ratelimits.map(({ name, ...options }) => [name, options])),
   assets: { directory: resolve('dist/client'), routerConfig: { has_user_worker: true } },
-  outboundService(request) {
+  async outboundService(request) {
     const url = new URL(request.url)
+    if (url.hostname === 'cloudflare-dns.com') {
+      assert.equal(url.searchParams.get('name'), 'webhook.example.com')
+      return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.1.1.1' }] : [] })
+    }
+    if (request.url === callback) {
+      const body = await request.text()
+      const id = request.headers.get('webhook-id')
+      const timestamp = request.headers.get('webhook-timestamp')
+      const expected = createHmac('sha256', Buffer.from(signingSecret.slice(6), 'base64')).update(`${id}.${timestamp}.${body}`).digest('base64')
+      assert.equal(request.headers.get('webhook-signature'), `v1,${expected}`)
+      const payload = JSON.parse(body)
+      const subscriptionId = request.headers.get('X-MCP-Subscription-Id')
+      assert.match(subscriptionId, /^sub_/)
+      assert.equal(request.method, 'POST')
+      webhookCalls.push({ payload, id, subscriptionId })
+      if (payload.type === 'verification') return Response.json({ challenge: payload.challenge })
+      assert.equal(payload.eventId, id)
+      return new Response(null, { status: callbackStatus })
+    }
     if (url.hostname === 'limited.test.qweatherapi.com') {
       throttledRequests++
       return Response.json({ code: '429' }, { status: 429, headers: { 'Retry-After': '60' } })
@@ -30,7 +54,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     assert.equal(url.hostname, 'mock.test.qweatherapi.com')
     assert.equal(request.headers.get('X-QW-Api-Key'), apiKey)
     if (url.pathname === '/weatheralert/v1/current/1.29/103.85') {
-      return Response.json({ alerts: [{ id: 'alert-1', headline: 'Rain', messageType: { code: 'alert' } }], metadata: { attributions: ['Test provider'] } })
+      return Response.json({ alerts: [{ id: `alert-${alertSequence}`, issuedTime: '2026-11-29T10:00:00+08:00', headline: 'Rain', messageType: { code: 'alert' } }], metadata: { attributions: ['Test provider'] } })
     }
     assert.equal(url.pathname, '/v7/weather/now')
     assert.equal(url.searchParams.get('location'), '101010100')
@@ -161,6 +185,13 @@ try {
   const lastDiscovery = await (await expect(await rpc('server/discover'), 200)).json()
   assert.equal(lastDiscovery.result.ttlMs, 0)
   assert.deepEqual(lastDiscovery.result.capabilities.extensions[eventsExtension], {})
+  assert.deepEqual(lastDiscovery.result.capabilities.events, {})
+  const legacyEventHeaders = { 'X-API-Key': token, 'MCP-Protocol-Version': '2025-11-25' }
+  const legacyEvent = async (method, params = {}) => (await legacyRpc({ jsonrpc: '2.0', id: 11, method, params }, legacyEventHeaders)).json()
+  const legacyDiscovery = await legacyEvent('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  assert.deepEqual(legacyDiscovery.result.capabilities.events, {})
+  assert.deepEqual((await legacyEvent('events/list')).result.events[0].delivery, ['webhook'])
+  assert.deepEqual((await (await rpc('events/list')).json()).result.events[0].delivery, ['webhook', 'poll'])
   await expect(await proxy({ headers: proxyHeaders }), 200)
   assert.equal(currentRequests, 2)
   const legacyToolCall = {
@@ -182,14 +213,51 @@ try {
   const initial = (await (await expect(await rpc('events/poll', event), 200)).json()).result
   assert.deepEqual(initial.events, [])
   assert.equal(initial.nextPollMs, 3_600_000)
+  const webhook = { ...event, cursor: null, ttlMs: 300_000, delivery: { mode: 'webhook', url: callback, secret: signingSecret } }
+  const forbidden = await legacyEvent('events/subscribe', { ...webhook, delivery: { ...webhook.delivery, url: 'https://127.0.0.1/receiver' } })
+  assert.equal(forbidden.error?.code, -32015)
+  assert.equal(webhookCalls.length, 0)
+  const subscribeResponse = await legacyEvent('events/subscribe', webhook)
+  assert.ok(subscribeResponse.result, JSON.stringify(subscribeResponse))
+  const subscribed = subscribeResponse.result
+  assert.match(subscribed.id, /^sub_/)
+  assert.equal(subscribed.cursor, null)
+  const refreshed = (await legacyEvent('events/subscribe', { ...webhook, arguments: { location: '103.8500, 1.29' } })).result
+  assert.equal(refreshed.id, subscribed.id)
+  assert.equal(webhookCalls.length, 1)
+  assert.equal(webhookCalls[0].payload.type, 'verification')
   const firstRun = (await (await expect(await admin('events/run', {}), 200)).json()).schedule
   assert.equal(firstRun.lastRun.ok, true)
   assert.equal(firstRun.lastRun.inserted, 1)
   const observed = (await (await expect(await rpc('events/poll', { ...event, cursor: initial.cursor }), 200)).json()).result
   assert.equal(observed.events[0].eventId, 'alert-1')
   assert.deepEqual(observed.events[0].data.attributions, ['Test provider'])
+  assert.equal(webhookCalls.length, 2)
+  assert.equal(webhookCalls[1].subscriptionId, subscribed.id)
+  assert.equal(webhookCalls[1].payload.data.alertId, 'alert-1')
+  assert.equal(webhookCalls[1].payload.name, event.name)
+  assert.equal(webhookCalls[1].payload.timestamp, '2026-11-29T02:00:00.000Z')
   assert.equal((await (await expect(await admin('events/run', {}), 200)).json()).schedule.lastRun.inserted, 0)
   assert.deepEqual((await (await expect(await rpc('events/poll', { ...event, cursor: observed.cursor }), 200)).json()).result.events, [])
+  assert.equal(webhookCalls.length, 2)
+  callbackStatus = 503
+  alertSequence++
+  await expect(await admin('events/run', {}), 200)
+  const firstAttempt = webhookCalls.at(-1)
+  assert.equal(firstAttempt.payload.data.alertId, 'alert-2')
+  assert.equal((await database.prepare('SELECT failures FROM weather_webhooks WHERE id = ?').bind(subscribed.id).first()).failures, 1)
+  await database.prepare('UPDATE weather_webhooks SET retry_at = 0 WHERE id = ?').bind(subscribed.id).run()
+  callbackStatus = 204
+  await expect(await admin('events/run', {}), 200)
+  assert.equal(webhookCalls.at(-1).id, firstAttempt.id)
+  const unsubscribe = { ...event, delivery: { mode: 'webhook', url: callback } }
+  assert.deepEqual((await legacyEvent('events/unsubscribe', unsubscribe)).result, {})
+  assert.deepEqual((await legacyEvent('events/unsubscribe', unsubscribe)).result, {})
+  assert.equal(await database.prepare('SELECT 1 FROM weather_webhooks WHERE id = ?').bind(subscribed.id).first(), null)
+  const finalCalls = webhookCalls.length
+  alertSequence++
+  await expect(await admin('events/run', {}), 200)
+  assert.equal(webhookCalls.length, finalCalls)
   const status = JSON.parse(await (await request('/admin/config', { headers: { Cookie: cookie } })).text()).schedule
   assert(status.nextRunAt && status.lastRun)
   await expect(await admin('settings', { cacheEnabled: false, eventsEnabled: false, eventLocations: ['103.85,1.29'] }, 'PUT'), 200)
@@ -279,7 +347,7 @@ try {
   await expect(await proxy({ headers: proxyHeaders }), 401)
   await expect(await form('/oauth/revoke', { client_id, token: revocable.refresh_token }), 200)
   await expect(await rpc('tools/list', {}, revocable.access_token, 'Authorization'), 401)
-  console.log('Worker smoke test passed (admin, proxy, cache, pooling, alarm scheduler, MCP, OAuth and revocation).')
+  console.log('Worker smoke test passed (admin, proxy, cache, pooling, alarm scheduler, MCP polling, Dots webhooks, OAuth and revocation).')
 } finally {
   await mf.dispose()
 }

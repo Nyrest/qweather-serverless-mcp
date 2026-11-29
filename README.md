@@ -70,3 +70,33 @@ npm test                           # build + end-to-end smoke test
 ## 📚 Links
 
 [QWeather docs](https://dev.qweather.com/docs/) · [API host](https://dev.qweather.com/docs/configuration/api-host/) · [Authentication](https://dev.qweather.com/docs/configuration/authentication/) · [Model Context Protocol](https://modelcontextprotocol.io/)
+
+### ChatGPT / Dots event delivery
+
+The authenticated MCP endpoint supports signed webhook delivery for
+`weather.alert.issued` in addition to the existing MCP 2.0 polling mode.
+The alarm still reads the QWeather feed at the configured cadence; the Worker
+pushes new alerts as they are observed. An active alert already stored when
+a subscription starts is not sent again. Webhook replay cursors are not offered.
+
+1. Apply D1 migration `0005_dots_webhooks.sql` before enabling webhooks.
+2. Keep the deployment encryption key stable. Set `DOTS_WEBHOOK_ORIGINS` to a
+   comma-separated list of exact, operator-verified callback HTTPS origins
+   (scheme and hostname, no trailing slash). Do not accept arbitrary or
+   user-controlled origins. The Worker checks public DNS before each
+   request, does not follow redirects, and relies on Cloudflare's HTTPS fetch
+   for the connection to these trusted origins; it does not pin DNS answers
+   for external domains. Leave the list unset to keep webhooks disabled.
+3. Enable weather events and configure monitored coordinates in the gateway.
+   Connect or rescan the private plugin in ChatGPT. Check that
+   `weather.alert.issued` appears, subscribe with a configured coordinate,
+   verify a matching event reaches the Dot, and unsubscribe.
+
+The webhook signing secret is encrypted in the subscription store; it is not
+an application API key. Temporary delivery failures retry on later scheduler
+runs, up to four retries, with a stable event ID and a new signature each time.
+The webhook can only be subscribed to by a grant with weather-alert access.
+Changing callback origins, configuring the deployment, or modifying the
+live database are separate from applying this source patch.
+
+[OpenAI MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)

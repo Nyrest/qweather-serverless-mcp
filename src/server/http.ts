@@ -7,6 +7,7 @@ export interface Env {
   SETUP_KEY?: string
   DATA_ENCRYPTION_KEY?: string
   OAUTH_CLIENT_METADATA_URLS?: string
+  DOTS_WEBHOOK_ORIGINS?: string
 }
 
 export class HttpError extends Error {

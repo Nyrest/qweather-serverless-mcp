@@ -35,13 +35,19 @@ export function readApiToken(request: Request) {
   return key ?? header?.match(/^Bearer ([A-Za-z0-9_-]+)$/i)?.[1] ?? null
 }
 
-export async function authorizeMcp(env: Env, request: Request, value: string) {
-  if (value.startsWith('qw_')) return tokenPolicy(env, request, value)
+export async function authorizeMcp(env: Env, request: Request, value: string): Promise<(AccessPolicy & {
+  tokenId: string | null; oauthGrant: string | null
+}) | null> {
+  if (value.startsWith('qw_')) {
+    const policy = await tokenPolicy(env, request, value)
+    return policy ? { ...policy, tokenId: policy.id, oauthGrant: null } : null
+  }
   if (!/^qwo_[\w-]{43}$/.test(value) || !request.headers.has('authorization')) return null
-  const row = await env.DB.prepare('SELECT token_id FROM oauth_tokens WHERE digest = ? AND resource = ? AND expires_at > ?')
-    .bind(await digest(value), audience(request), Date.now()).first<{ token_id: string | null }>()
+  const row = await env.DB.prepare('SELECT token_id, grant_id FROM oauth_tokens WHERE digest = ? AND resource = ? AND expires_at > ?')
+    .bind(await digest(value), audience(request), Date.now()).first<{ token_id: string | null; grant_id: string }>()
   if (!row) return null
-  return row.token_id ? tokenPolicy(env, request, row.token_id, true) : fullAccess
+  const policy = row.token_id ? await tokenPolicy(env, request, row.token_id, true) : fullAccess
+  return policy ? { ...policy, tokenId: row.token_id, oauthGrant: row.grant_id } : null
 }
 
 function oauthError(error: string, description: string, status = 400) {
