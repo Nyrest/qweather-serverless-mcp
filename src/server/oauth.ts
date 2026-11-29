@@ -142,8 +142,9 @@ function consent(request: Request, pending: string, authorization: Authorization
   ${session ? `<p class="ok">${signedIn}</p>` : `<label>${username}<input name="username" autocomplete="username" maxlength="80"></label><label>${password}<input name="password" type="password" autocomplete="current-password" maxlength="256"></label><div class="or"><span>or</span></div>`}
   <label>${key}<input name="access_token" type="password" autocomplete="off" maxlength="48" placeholder="qw_…"></label>
   <div class="actions"><button name="decision" value="allow">${allow}</button><button name="decision" value="deny">${deny}</button></div></form></main></html>`
+  // A no-referrer policy would give the same-origin form submission an opaque Origin.
   return new Response(document, { status: retry ? 401 : 200, headers: {
-    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${new URL(authorization.redirectUri).origin}; frame-ancestors 'none'; base-uri 'none'`,
   } })
 }

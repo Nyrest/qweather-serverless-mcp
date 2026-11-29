@@ -214,9 +214,13 @@ try {
   const challenge = createHash('sha256').update(verifier).digest('base64url')
   async function grant(proof) {
     const search = new URLSearchParams({ response_type: 'code', client_id, redirect_uri: redirectUri, resource, state: 'smoke', scope: 'mcp', code_challenge: challenge, code_challenge_method: 'S256' })
-    const page = await expect(await request(`/oauth/authorize?${search}`), 200)
+    const page = await expect(await request(`/oauth/authorize?${search}`, { headers: { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate' } }), 200)
+    assert.equal(page.headers.get('Referrer-Policy'), 'same-origin')
     const pending = (await page.text()).match(/name="pending" value="([\w-]+)"/)[1]
-    const callback = await expect(await form('/oauth/authorize', { decision: 'allow', pending, ...proof }, { Origin: origin, 'CF-Connecting-IP': '203.0.113.5' }), 303)
+    const submission = { decision: 'allow', pending, ...proof }
+    await expect(await form('/oauth/authorize', submission, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }), 403)
+    const callback = await expect(await form('/oauth/authorize', submission, { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '203.0.113.5' }), 303)
+    assert.equal(callback.headers.get('Referrer-Policy'), 'no-referrer')
     const query = new URL(callback.headers.get('Location')).searchParams
     assert.equal(query.get('state'), 'smoke')
     assert.equal(query.get('iss'), origin)
