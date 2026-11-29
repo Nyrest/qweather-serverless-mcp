@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qweather-serverless-mcp",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "./src/worker.ts",
+  "keep_vars": true,
+  "d1_databases": [{ "binding": "DB", "database_name": "qweather-mcp" }],
+  "kv_namespaces": [{ "binding": "CACHE" }],
+  // Scheduled weather events use a Durable Object alarm that exists only while events are enabled.
+  "durable_objects": { "bindings": [{ "name": "SCHEDULER", "class_name": "EventScheduler" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EventScheduler"] }],
+  "ratelimits": [
+    { "name": "AUTH_LIMIT", "namespace_id": "1001", "simple": { "limit": 12, "period": 60 } },
+    { "name": "REQUEST_LIMIT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}
