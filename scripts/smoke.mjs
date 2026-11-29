@@ -15,12 +15,16 @@ const signingSecret = `whsec_${randomBytes(32).toString('base64')}`
 const webhookCalls = []
 let callbackStatus = 204
 let alertSequence = 1
+let dnsMode = 'public'
+let verificationMode = 'accept'
+let followedRedirect = false
+assert(config.compatibility_flags.includes('global_fetch_strictly_public'))
 const mf = new Miniflare(convertV4MiniflareOptions({
   modules: [config.main, ...assetModules.map(file => `assets/${file}`)].map(path => ({ type: 'ESModule', path: resolve('dist/server', path) })),
   modulesRoot: resolve('dist/server'),
   compatibilityDate: config.compatibility_date,
   compatibilityFlags: config.compatibility_flags,
-  bindings: { SETUP_KEY: setupKey, DOTS_WEBHOOK_ORIGINS: new URL(callback).origin },
+  bindings: { SETUP_KEY: setupKey },
   d1Databases: { DB: 'smoke-db' },
   kvNamespaces: { CACHE: 'smoke-cache' },
   durableObjects: { SCHEDULER: { className: 'EventScheduler', useSQLite: true } },
@@ -30,7 +34,11 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     const url = new URL(request.url)
     if (url.hostname === 'cloudflare-dns.com') {
       assert.equal(url.searchParams.get('name'), 'webhook.example.com')
-      return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: '1.1.1.1' }] : [] })
+      return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: dnsMode === 'private' ? '10.0.0.1' : '1.1.1.1' }] : [] })
+    }
+    if (url.hostname === 'redirect.example.com') {
+      followedRedirect = true
+      return Response.json({ challenge: 'unexpected' })
     }
     if (request.url === callback) {
       const body = await request.text()
@@ -43,7 +51,11 @@ const mf = new Miniflare(convertV4MiniflareOptions({
       assert.match(subscriptionId, /^sub_/)
       assert.equal(request.method, 'POST')
       webhookCalls.push({ payload, id, subscriptionId })
-      if (payload.type === 'verification') return Response.json({ challenge: payload.challenge })
+      if (payload.type === 'verification') {
+        if (verificationMode === 'redirect') return Response.redirect('https://redirect.example.com/receiver', 307)
+        if (verificationMode === 'mismatch') return Response.json({ challenge: 'wrong' })
+        return Response.json({ challenge: payload.challenge })
+      }
       assert.equal(payload.eventId, id)
       return new Response(null, { status: callbackStatus })
     }
@@ -217,6 +229,20 @@ try {
   const forbidden = await legacyEvent('events/subscribe', { ...webhook, delivery: { ...webhook.delivery, url: 'https://127.0.0.1/receiver' } })
   assert.equal(forbidden.error?.code, -32015)
   assert.equal(webhookCalls.length, 0)
+  const sameOrigin = await legacyEvent('events/subscribe', { ...webhook, delivery: { ...webhook.delivery, url: resource } })
+  assert.equal(sameOrigin.error?.data.reason, 'invalid_url')
+  dnsMode = 'private'
+  assert.equal((await legacyEvent('events/subscribe', webhook)).error?.data.reason, 'non_public_address')
+  assert.equal(webhookCalls.length, 0)
+  dnsMode = 'public'
+  verificationMode = 'redirect'
+  assert.equal((await legacyEvent('events/subscribe', webhook)).error?.data.reason, 'challenge_failed')
+  assert.equal(followedRedirect, false)
+  verificationMode = 'mismatch'
+  assert.equal((await legacyEvent('events/subscribe', webhook)).error?.data.reason, 'challenge_failed')
+  assert.equal(await database.prepare('SELECT 1 FROM weather_webhooks').first(), null)
+  webhookCalls.length = 0
+  verificationMode = 'accept'
   const subscribeResponse = await legacyEvent('events/subscribe', webhook)
   assert.ok(subscribeResponse.result, JSON.stringify(subscribeResponse))
   const subscribed = subscribeResponse.result

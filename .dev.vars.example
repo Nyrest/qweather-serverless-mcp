@@ -1,6 +1,2 @@
 # Enter a random value of at least 24 characters in the deployment wizard. Keep it stable after setup.
 SETUP_KEY=
-
-# Optional: comma-separated trusted, exact HTTPS origins for Dots callback delivery.
-# Leave blank until the actual ChatGPT callback origin has been confirmed.
-DOTS_WEBHOOK_ORIGINS=

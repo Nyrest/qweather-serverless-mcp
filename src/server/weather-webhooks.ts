@@ -24,21 +24,15 @@ type SubscriptionRow = {
   failures: number; retry_at: number; lease_until: number
 }
 
-export function webhookEnabled(env: Env) {
-  return Boolean(env.DOTS_WEBHOOK_ORIGINS?.trim())
-}
-
-function callbackUrl(env: Env, raw: string) {
+function callbackUrl(raw: string) {
   let url: URL
   try { url = new URL(raw) } catch { throw new CallbackError('invalid_url') }
-  // The Worker fetch API does not expose a pinned DNS lookup for external zones.
-  // Restrict egress to exact operator-trusted HTTPS origins, never subscription-supplied hosts.
-  const allowed = env.DOTS_WEBHOOK_ORIGINS?.split(',').map(value => value.trim()) ?? []
   if (raw.length > 2048 || /[\s\\]/.test(raw) || url.protocol !== 'https:' ||
       url.username || url.password || url.hash || url.port ||
       !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname) || ipaddr.isValid(url.hostname) ||
-      /\.(?:localhost|local|internal|lan|home|test|invalid|example)$/.test(url.hostname) ||
-      !allowed.includes(url.origin)) throw new CallbackError('invalid_url')
+      /\.(?:localhost|local|internal|lan|home|test|invalid|example)$/.test(url.hostname)) {
+    throw new CallbackError('invalid_url')
+  }
   return url
 }
 
@@ -76,14 +70,17 @@ async function signature(secret: string, message: string) {
   return 'v1,' + btoa(String.fromCharCode(...raw))
 }
 
-async function post(env: Env, row: Pick<SubscriptionRow, 'id' | 'callback_url'>, id: string, payload: object, secrets: string[]) {
-  const url = callbackUrl(env, row.callback_url)
+async function post(row: Pick<SubscriptionRow, 'id' | 'callback_url'>, id: string, payload: object, secrets: string[]) {
+  const url = callbackUrl(row.callback_url)
   const signal = AbortSignal.timeout(10_000)
   const body = JSON.stringify(payload)
   if (utf8.encode(body).length > maxBody) return new Response(null, { status: 413 })
   const timestamp = String(Math.floor(Date.now() / 1000))
   const sig = (await Promise.all(secrets.map(secret => signature(secret, `${id}.${timestamp}.${body}`)))).join(' ')
   await validatePublicDns(url.hostname, signal)
+  // Cloudflare's global_fetch_strictly_public flag enforces the public-network
+  // boundary on the actual connection, including same-zone resolution.
+  // DNS preflight alone is not protection against a rebinding between requests.
   return fetch(url, {
     method: 'POST', redirect: 'manual', signal, body,
     headers: { 'Content-Type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp,
@@ -91,14 +88,15 @@ async function post(env: Env, row: Pick<SubscriptionRow, 'id' | 'callback_url'>,
   })
 }
 
-async function identity(env: Env, owner: WebhookOwner, location: string, url: string) {
-  const safeUrl = callbackUrl(env, url).href
+async function identity(owner: WebhookOwner, location: string, url: string) {
+  const safeUrl = callbackUrl(url).href
   return { id: 'sub_' + await digest(JSON.stringify([owner.principal, webhookEventName, location, safeUrl])), callback_url: safeUrl }
 }
 
 export async function subscribeWeatherWebhook(env: Env, owner: WebhookOwner, location: string, url: string, secret: string, ttlMs?: number | null) {
   readSigningKey(secret)
-  const callback = await identity(env, owner, location, url)
+  const callback = await identity(owner, location, url)
+  if (new URL(callback.callback_url).origin === new URL(owner.resource).origin) throw new CallbackError('invalid_url')
   const current = await env.DB.prepare('SELECT * FROM weather_webhooks WHERE id = ? AND principal = ?')
     .bind(callback.id, owner.principal).first<SubscriptionRow>()
   const now = Date.now()
@@ -108,7 +106,7 @@ export async function subscribeWeatherWebhook(env: Env, owner: WebhookOwner, loc
   if (secret !== old || now - verifiedAt >= verifyTtl) {
     const challenge = randomToken()
     try {
-      const response = await post(env, callback, 'msg_verify_' + randomToken(), { type: 'verification', challenge }, [secret])
+      const response = await post(callback, 'msg_verify_' + randomToken(), { type: 'verification', challenge }, [secret])
       if (!response.ok) {
         void response.body?.cancel()
         throw new CallbackError('challenge_failed')
@@ -142,7 +140,7 @@ export async function subscribeWeatherWebhook(env: Env, owner: WebhookOwner, loc
 }
 
 export async function unsubscribeWeatherWebhook(env: Env, owner: WebhookOwner, location: string, url: string) {
-  const callback = await identity(env, owner, location, url)
+  const callback = await identity(owner, location, url)
   await env.DB.prepare('DELETE FROM weather_webhooks WHERE id = ? AND principal = ?').bind(callback.id, owner.principal).run()
   return {}
 }
@@ -159,7 +157,6 @@ async function canDeliver(env: Env, row: SubscriptionRow) {
 export async function dispatchWeatherWebhooks(env: Env, locations: string[]) {
   const now = Date.now()
   await env.DB.prepare('DELETE FROM weather_webhooks WHERE expires_at <= ?').bind(now).run()
-  if (!webhookEnabled(env)) return
   // A bounded batch leaves headroom for provider requests and Cloudflare subrequest limits.
   const { results } = await env.DB.prepare(`SELECT * FROM weather_webhooks AS w
     WHERE retry_at <= ? AND lease_until <= ? AND EXISTS
@@ -186,7 +183,7 @@ export async function dispatchWeatherWebhooks(env: Env, locations: string[]) {
         .bind(row.id, lease, row.secret).first()) return
       let status = 503
       try {
-        const res = await post(env, row, eventId, { eventId, name: webhookEventName, timestamp: issued, data, cursor: null }, secrets)
+        const res = await post(row, eventId, { eventId, name: webhookEventName, timestamp: issued, data, cursor: null }, secrets)
         status = res.status
         void res.body?.cancel()
       } catch (error) {

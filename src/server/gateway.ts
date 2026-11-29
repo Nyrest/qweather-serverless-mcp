@@ -8,7 +8,7 @@ import { handleMcp } from './mcp'
 import { McpToolError } from './mcp-tools'
 import { authorizeMcp, oauthChallenge, readApiToken } from './oauth'
 import { queryQweather } from './qweather'
-import { subscribeWeatherWebhook, unsubscribeWeatherWebhook, webhookEnabled } from './weather-webhooks'
+import { subscribeWeatherWebhook, unsubscribeWeatherWebhook } from './weather-webhooks'
 
 export function endpoint(handler: (request: Request, env: Env, path: string) => Promise<Response>) {
   return async ({ request }: { request: Request }) => {
@@ -46,7 +46,7 @@ export async function mcp(request: Request, env: Env) {
     allowedTools: policy.tools,
     cacheEnabled: settings.cacheEnabled,
     events: settings.eventsEnabled ? input => pollWeatherEvents(env, policy.id, settings.eventLocations, settings.eventInterval, input) : undefined,
-    webhook: settings.eventsEnabled && settings.eventLocations.length > 0 && webhookEnabled(env) ? {
+    webhook: settings.eventsEnabled && settings.eventLocations.length > 0 ? {
       locations: settings.eventLocations,
       subscribe: (location, url, secret, ttlMs) => subscribeWeatherWebhook(env, owner, location, url, secret, ttlMs),
       unsubscribe: (location, url) => unsubscribeWeatherWebhook(env, owner, location, url),
