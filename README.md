@@ -18,7 +18,13 @@ QWeather Serverless MCP sits between your AI clients and [QWeather](https://dev.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Nyrest/qweather-serverless-mcp)
 
-Click the button, sign in to Cloudflare (the free plan works) and enter a random `SETUP_KEY` of 24+ characters. Keep it stable. Cloudflare forks the repo and creates the D1 database, the KV namespace and the scheduler, then deploys and runs migrations.
+Generate a random `SETUP_KEY` with OpenSSL.
+
+```sh
+openssl rand -hex 32
+```
+
+Click the button, sign in to Cloudflare (the free plan works), and paste the generated value into `SETUP_KEY`. Save it for administrator setup and keep it stable across deployments. Cloudflare forks the repo and creates the D1 database, the KV namespace and the scheduler, then deploys and runs migrations.
 
 1. Open your new Worker URL and create the administrator account using your `SETUP_KEY`.
 2. Add a QWeather credential under **Credentials**. For JWT, the console can generate the Ed25519 key pair in your browser.
