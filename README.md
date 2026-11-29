@@ -100,3 +100,12 @@ Changing callback origins, configuring the deployment, or modifying the
 live database are separate from applying this source patch.
 
 [OpenAI MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)
+
+#### Branch previews
+
+Workers Builds should use `npx wrangler preview` for non-production branches.
+The `previews` block keeps the scheduler and rate limits separate from production.
+In Cloudflare **Previews Base**, bind `DB` and `CACHE` to dedicated test
+resources and set a separate `SETUP_KEY` before exercising the preview's MCP
+endpoint. Apply migrations to the test D1 first. The source change never binds
+a preview to production D1 or KV.
