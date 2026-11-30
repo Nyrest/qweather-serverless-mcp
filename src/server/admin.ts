@@ -1,10 +1,14 @@
 import ipaddr from 'ipaddr.js'
 import { apiEndpoints, tools } from '../shared/catalog'
+import { canonicalLocation } from '../shared/event-location'
 import { digest, equalDigest, passwordHash, randomToken, seal, unseal } from './crypto'
 import { bodyJson, HttpError, isLocal, json, limitAuth, requestIp, requireMethod, requireSameOrigin } from './http'
 import type { Env } from './http'
+import { searchLocations } from './location-search'
 import { importQweatherPrivateKey, normalizeQweatherHost } from './qweather'
 import { eventIntervals, scheduler, validTimeZone } from './scheduler'
+
+export { canonicalLocation } from '../shared/event-location'
 
 interface AdminRow { username: string; password_hash: string; salt: string }
 interface CredentialRow {
@@ -112,12 +116,6 @@ export async function getSettings(env: Env) {
     eventLocations: JSON.parse(row?.event_locations ?? '[]') as string[],
     eventInterval: row?.event_interval ?? 15, eventAnchor: row?.event_anchor ?? 0, eventTimezone: row?.event_timezone ?? 'UTC',
   }
-}
-
-export function canonicalLocation(input: string) {
-  const match = input.trim().match(/^(-?\d{1,3}(?:\.\d{1,8})?)\s*,\s*(-?\d{1,2}(?:\.\d{1,8})?)$/)
-  if (!match || Math.abs(Number(match[1])) > 180 || Math.abs(Number(match[2])) > 90) return null
-  return `${Number(Number(match[1]).toFixed(2))},${Number(Number(match[2]).toFixed(2))}`
 }
 
 function validName(value: unknown): value is string {
@@ -263,6 +261,14 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
     const schedule = settings.eventsEnabled ? await scheduler(env).status().catch(() => null) : null
     return json({ credentials: credentials.results.map(credentialView), tokens: tokens.results.map(tokenView), settings, schedule,
       tools: tools.map(({ name, title, description, category }) => ({ name, title, description, category })), apis: apiEndpoints })
+  }
+  if (path === '/admin/locations') {
+    requireMethod(request, 'GET')
+    const url = new URL(request.url)
+    const { success } = await env.REQUEST_LIMIT.limit({ key: `${url.hostname}:admin-locations:${requestIp(request)}` })
+    if (!success) throw new HttpError(429, 'Too many location searches. Try again in a minute.', 'location_search_failed')
+    const credentials = await poolCredentials(env)
+    return json(await searchLocations(env, credentials, url.searchParams, request.signal))
   }
   if (path === '/admin/settings') {
     requireMethod(request, 'PUT')

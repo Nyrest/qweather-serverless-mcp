@@ -1,8 +1,9 @@
 import {
   Activity, ArrowRight, Bell, Check, ChevronDown, CircleCheck, Clock, LogOut, Moon, Play, Database, Download, Eye, EyeOff, FileKey2, Globe, KeyRound, Network, Pencil, Plus,
-  Search, ShieldCheck, Sparkles, Ticket, Trash2, Braces, TriangleAlert, Undo2, WandSparkles, type LucideIcon,
+  Search, ShieldCheck, Sparkles, Ticket, Trash2, Braces, TriangleAlert, Undo2, WandSparkles, MapPin, type LucideIcon,
 } from 'lucide-react'
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { canonicalLocation } from '../shared/event-location'
 import { createQweatherJwt } from '../shared/qweather-jwt'
 import { EmptyArt } from './art'
 import {
@@ -15,6 +16,7 @@ import {
 import { catalogCopy } from './catalog-copy'
 import { categoryName, type Copy, type Locale } from './i18n'
 import { CategoryIcon } from './discovery'
+import LocationPicker from './location-picker'
 import { ClientSnippets } from './snippets'
 
 export function PageHeader({ title, detail, action, eyebrow }: { title: string; detail: string; action?: ReactNode; eyebrow?: string }) {
@@ -582,12 +584,6 @@ export function TokensPanel({ t, locale, origin, tokens, tools, refresh }: {
   </section>
 }
 
-function canonicalLocation(input: string) {
-  const match = input.trim().match(/^(-?\d{1,3}(?:\.\d{1,8})?)\s*,\s*(-?\d{1,2}(?:\.\d{1,8})?)$/)
-  if (!match || Math.abs(Number(match[1])) > 180 || Math.abs(Number(match[2])) > 90) return null
-  return `${Number(Number(match[1]).toFixed(2))},${Number(Number(match[2]).toFixed(2))}`
-}
-
 const intervals = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720, 1440]
 
 function intervalLabel(t: Copy, minutes: number) {
@@ -654,14 +650,15 @@ function ScheduleStatusLine({ t, locale, schedule, timeZone }: { t: Copy; locale
   </div>
 }
 
-export function SettingsPanel({ t, locale, settings, schedule, refresh, preferences, onLogout }: {
+export function SettingsPanel({ t, locale, settings, schedule, refresh, preferences, onLogout, locationSearchEnabled }: {
   t: Copy; locale: Locale; settings: Settings; schedule: ScheduleStatus | null; refresh: () => Promise<void>
-  preferences: ReactNode; onLogout: () => void
+  preferences: ReactNode; onLogout: () => void; locationSearchEnabled: boolean
 }) {
   const toast = useToast()
   const [cache, setCache] = useState(settings.cacheEnabled)
   const [events, setEvents] = useState(settings.eventsEnabled)
   const [locations, setLocations] = useState(settings.eventLocations ?? [])
+  const [pickingLocation, setPickingLocation] = useState(false)
   const [interval, setInterval] = useState(settings.eventInterval)
   const [anchor, setAnchor] = useState(settings.eventAnchor)
   const [zone, setZone] = useState(settings.eventTimezone)
@@ -745,6 +742,11 @@ export function SettingsPanel({ t, locale, settings, schedule, refresh, preferen
             {settings.eventsEnabled && <ScheduleStatusLine t={t} locale={locale} schedule={schedule} timeZone={settings.eventTimezone} />}
             <div className="field">
               <div className="field-top"><label className="field-label" htmlFor={locationId}>{t.eventLocations}</label><small className="counter">{locations.length}/8</small></div>
+              <div className="button-row">
+                <button type="button" className="button soft compact" onClick={() => setPickingLocation(true)} disabled={locations.length >= 8} aria-haspopup="dialog">
+                  <MapPin size={15} aria-hidden="true" />{t.chooseEventLocation}
+                </button>
+              </div>
               <TagInput id={locationId} values={locations} onChange={setLocations} normalize={canonicalLocation} separators={/[\s;]+/} max={8}
                 placeholder="116.41,39.92" invalidMessage={t.errors.invalid_event_locations} describedBy={`${locationId}-hint`} />
               <span className="field-hint" id={`${locationId}-hint`}>{t.eventLocationsHint}</span>
@@ -791,6 +793,11 @@ export function SettingsPanel({ t, locale, settings, schedule, refresh, preferen
         <button type="submit" className="button primary compact" tabIndex={dirty ? 0 : -1} disabled={saving}>{saving ? t.saving : t.save}<ArrowRight size={14} /></button>
       </div>
     </form>
+    {pickingLocation && <LocationPicker t={t} locale={locale} locations={locations} searchEnabled={locationSearchEnabled}
+      onSelect={(coordinate) => {
+        const value = canonicalLocation(coordinate)
+        if (value) setLocations((current) => current.includes(value) || current.length >= 8 ? current : [...current, value])
+      }} onClose={() => setPickingLocation(false)} />}
     <div className="glass setting-card reveal" style={{ '--i': 2 } as React.CSSProperties}>
       <h2 className="section-title">{t.preferences}</h2>
       {preferences}

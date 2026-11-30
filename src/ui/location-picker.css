@@ -1,0 +1,109 @@
+/* ───────── Event location picker ─────────
+   Builds on the shared "Sky glass" tokens in styles.css. All selectors are scoped
+   to the picker (or the dialog that contains it) so nothing leaks into other modals. */
+
+.modal-center:has(.location-picker) { width: min(880px, calc(100vw - 24px)); }
+.modal:has(.location-picker) .modal-body { display: flex; flex-direction: column; min-height: 0; }
+
+.location-picker { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+
+/* Toolbar: search + layer switch */
+.lp-toolbar { position: relative; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lp-toolbar .segmented { flex: none; }
+
+.lp-search { position: relative; flex: 1 1 260px; min-width: 0; display: flex; align-items: center; color: var(--ink-3); }
+.lp-search-icon { position: absolute; left: 13px; pointer-events: none; }
+.lp-search input { width: 100%; height: 40px; padding: 0 38px 0 38px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--field);
+  color: var(--ink); font-size: .9rem; outline: 0; transition: border-color .15s, box-shadow .2s, background .15s; }
+.lp-search input::placeholder { color: var(--ink-3); opacity: .85; }
+.lp-search input::-webkit-search-cancel-button { display: none; }
+.lp-search input:hover:not(:disabled) { border-color: color-mix(in oklab, var(--accent) 25%, var(--line-2)); }
+.lp-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 16%, transparent); background: var(--glass-2); }
+.lp-search input:focus-visible { outline: none; }
+.lp-search.is-off input { cursor: not-allowed; background: var(--hover); border-style: dashed; }
+.lp-search > .lp-spin { position: absolute; right: 12px; }
+.lp-search-clear { position: absolute; right: 6px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--ink-3); }
+.lp-search-clear:hover { background: var(--hover); color: var(--ink); }
+
+.lp-results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20; padding: 6px; border-radius: 14px;
+  background: var(--glass-2); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--line-2); box-shadow: var(--shadow-lg); transform-origin: top; animation: pop-in .2s var(--ease); }
+.lp-results[hidden] { display: none; }
+.lp-results ul { max-height: min(300px, 42dvh); overflow-y: auto; overscroll-behavior: contain; }
+.lp-results ul:empty { display: none; }
+.lp-results li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px; border-radius: 10px; cursor: pointer; color: var(--ink); }
+.lp-results li.active { background: var(--accent-soft); }
+.lp-result-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 9px; background: var(--hover); color: var(--ink-2); }
+.lp-results li.active .lp-result-icon { background: color-mix(in oklab, var(--accent) 16%, transparent); color: var(--accent-ink); }
+.lp-result-text { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
+.lp-result-text strong { font-weight: 650; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-result-text small { color: var(--ink-3); font-size: .76rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-results-note { display: flex; align-items: center; gap: 8px; padding: 10px; color: var(--ink-2); font-size: .84rem; line-height: 1.45; }
+.lp-results-note svg { flex: none; }
+.lp-results-note.is-error { color: var(--bad); }
+.lp-attribution { padding-inline: 10px; color: var(--ink-2); font-size: .75rem; overflow-wrap: anywhere; }
+.lp-results > .lp-attribution { padding-block: 6px 2px; border-top: 1px solid var(--line); }
+
+.lp-note { display: flex; align-items: flex-start; gap: 7px; margin-top: -4px; color: var(--ink-3); font-size: .8rem; line-height: 1.45; }
+.lp-note svg { flex: none; margin-top: 2px; }
+
+/* Map canvas */
+.lp-map { position: relative; z-index: 1; flex: 1 1 auto; min-height: 260px; height: clamp(300px, 50dvh, 500px); border-radius: var(--r);
+  overflow: hidden; isolation: isolate; border: 1px solid var(--line-2); box-shadow: var(--shadow-sm);
+  background:
+    radial-gradient(circle at 1px 1px, var(--line-2) 1px, transparent 1.5px) 0 0 / 18px 18px,
+    linear-gradient(160deg, light-dark(#e6eefb, #0c1428), light-dark(#f4f8ff, #0a1020)); }
+.lp-map > :not(.lp-map-hint) { position: absolute; inset: 0; }
+.lp-map-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px; text-align: center; color: var(--ink-2); font-size: .86rem; }
+.lp-map-state.is-error { color: var(--bad); }
+.lp-map-hint { position: absolute; z-index: 10; left: 50%; bottom: 14px; translate: -50% 0; display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100% - 24px); padding: 7px 13px; border-radius: 99px; pointer-events: none;
+  background: light-dark(rgb(14 26 51 / .82), rgb(240 245 255 / .9)); color: light-dark(#fff, #0e1a33);
+  font-size: .8rem; font-weight: 600; box-shadow: var(--shadow-lg); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  transition: opacity .25s var(--ease), translate .3s var(--ease); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-map-hint.hide { opacity: 0; translate: -50% 8px; }
+.lp-map-hint svg { flex: none; }
+
+/* Pending selection summary */
+.lp-selection { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; border-radius: 14px;
+  background: var(--hover); border: 1px dashed var(--line-2); transition: background .25s var(--ease), border-color .25s var(--ease); }
+.lp-selection.has-value { background: var(--accent-soft); border-style: solid; border-color: color-mix(in oklab, var(--accent) 22%, transparent); }
+.lp-selection.is-warn { background: color-mix(in oklab, var(--warn) 9%, transparent); border-color: color-mix(in oklab, var(--warn) 26%, transparent); }
+.lp-selection-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 12px; background: var(--glass-2); color: var(--ink-3); box-shadow: var(--shadow-sm); }
+.lp-selection.has-value .lp-selection-icon { color: var(--accent-ink); animation: pop .35s var(--spring); }
+.lp-selection.is-warn .lp-selection-icon { color: var(--warn); }
+.lp-selection-text { flex: 1; min-width: 0; display: grid; gap: 2px; line-height: 1.35; }
+.lp-selection-text > strong { font-weight: 650; font-size: .9rem; }
+.lp-selection-text > small { color: var(--ink-3); font-size: .78rem; }
+.lp-selection-text .lp-attribution { padding: 0; color: var(--ink-2); }
+.lp-selection-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.lp-selection-value code { font-size: .95rem; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.lp-selection-value small { color: var(--ink-2); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.lp-status { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; font-size: .78rem; font-weight: 600; }
+.lp-status svg { flex: none; }
+.lp-status { color: var(--warn); }
+
+.lp-spin { animation: spin .8s linear infinite; flex: none; }
+
+/* Mobile: full-height bottom sheet so the map gets the room */
+@media (max-width: 600px) {
+  .modal-center:has(.location-picker) { width: 100vw; height: calc(100dvh - 8px); max-height: none; margin: auto 0 0; }
+  .modal-center:has(.location-picker) .modal-frame { max-height: 100%; border-radius: 24px 24px 0 0; }
+  .location-picker { gap: 10px; }
+  .lp-toolbar { gap: 8px; }
+  .lp-search { flex-basis: 100%; }
+  .lp-search input { height: 44px; font-size: 16px; } /* 16px stops iOS zoom-on-focus */
+  .lp-toolbar .segmented { display: flex; width: 100%; }
+  .lp-toolbar .segmented > button { flex: 1; }
+  .lp-map { height: auto; min-height: 220px; }
+  .lp-results li { min-height: 48px; }
+}
+
+@media (max-height: 560px) and (min-width: 601px) {
+  .lp-map { height: clamp(220px, 40dvh, 320px); }
+}
+
+@media (forced-colors: active) {
+  .lp-results li.active, .lp-selection.has-value { outline: 2px solid Highlight; }
+  .lp-map-hint { border: 1px solid CanvasText; }
+}

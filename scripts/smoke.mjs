@@ -68,6 +68,30 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     if (url.pathname === '/weatheralert/v1/current/1.29/103.85') {
       return Response.json({ alerts: [{ id: `alert-${alertSequence}`, issuedTime: '2026-11-29T10:00:00+08:00', headline: 'Rain', messageType: { code: 'alert' } }], metadata: { attributions: ['Test provider'] } })
     }
+    if (url.pathname === '/geo/v2/city/lookup' || url.pathname === '/geo/v2/poi/lookup') {
+      const scenic = url.pathname === '/geo/v2/poi/lookup'
+      assert.equal(url.searchParams.get('number'), '6')
+      assert.equal(url.searchParams.get('type'), scenic ? 'scenic' : null)
+      const query = url.searchParams.get('location')
+      if (query === 'no matches') {
+        assert.equal(url.searchParams.get('lang'), 'zh')
+        return scenic ? Response.json({ code: '204' }) : Response.json({ error: {
+          status: 400, type: 'https://dev.qweather.com/docs/resource/error-code/#no-such-location',
+        } }, { status: 400 })
+      }
+      if (query === 'upstream unavailable') {
+        assert.equal(url.searchParams.get('lang'), 'en')
+        return Response.json({ code: '500' }, { status: 500 })
+      }
+      assert.equal(query, '北京')
+      assert.equal(url.searchParams.get('lang'), 'zh-hant')
+      const place = { id: '101010100', name: '北京', lon: '116.40529', lat: '39.90499', adm2: '北京', adm1: '北京', country: '中國' }
+      return scenic ? Response.json({ code: '200', poi: [{
+        ...place, id: '10101010012A', name: '景山公園', lon: '116.38999', lat: '39.91999',
+      }], refer: { sources: ['QWeather GeoAPI'] } }) : Response.json({
+        code: '200', location: [place, { ...place, id: 'bad-coordinate', lat: '91' }], metadata: { attributions: ['Test cities provider'] },
+      })
+    }
     assert.equal(url.pathname, '/v7/weather/now')
     assert.equal(url.searchParams.get('location'), '101010100')
     currentRequests++
@@ -83,6 +107,10 @@ const json = (path, method, data, headers) => request(path, {
 })
 const form = (path, data, headers) => request(path, { method: 'POST', body: new URLSearchParams(data), headers })
 const admin = (path, data, method = 'POST') => json(`/admin/${path}`, method, data, { Cookie: cookie, Origin: origin })
+const search = (q, lang) => {
+  const params = new URLSearchParams({ q, lang })
+  return request(`/admin/locations?${params}`, { headers: { Cookie: cookie } })
+}
 const version = '2026-07-28'
 const skillUri = 'skill://qweather/SKILL.md'
 const eventsExtension = 'io.modelcontextprotocol/events'
@@ -127,8 +155,23 @@ try {
   await expect(await json('/admin/setup', 'POST', { ...credentials, setupKey }), 409)
   await expect(await json('/admin/login', 'POST', { ...credentials, password: 'incorrect passphrase' }), 401)
   await expect(await json('/admin/login', 'POST', credentials), 200)
+  await expect(await request('/admin/locations?q=Beijing'), 401)
+  const unconfiguredSearch = await expect(await search('Beijing', 'en'), 503)
+  assert.equal((await unconfiguredSearch.json()).code, 'location_search_unconfigured')
   const original = { name: 'Mock QWeather', host: 'mock.test.qweatherapi.com', kind: 'api-key', projectId: 'QW_Test_Project' }
   await expect(await admin('credentials', { ...original, apiKey }), 200)
+  const lookup = await expect(await search('北京', 'zh-Hant'), 200)
+  assert.equal(lookup.headers.get('Cache-Control'), 'no-store')
+  assert.deepEqual(await lookup.json(), {
+    locations: [
+      { id: '101010100', name: '北京', detail: '中國', coordinate: '116.40529,39.90499' },
+      { id: '10101010012A', name: '景山公園', detail: '北京 · 中國', coordinate: '116.38999,39.91999' },
+    ],
+    attributions: ['Test cities provider', 'QWeather GeoAPI'],
+  })
+  assert.deepEqual(await (await expect(await search('no matches', 'zh'), 200)).json(), { locations: [] })
+  const failedSearch = await expect(await search('upstream unavailable', 'en'), 502)
+  assert.equal((await failedSearch.json()).code, 'location_search_failed')
   const access = { name: 'Smoke token', apiAccess: true, mcpAccess: true, tools: ['get_city_current_weather', 'get_weather_alerts'], ipWhitelist: ['203.0.113.0/24'], enabled: true }
   token = (await (await expect(await admin('tokens', access), 200)).json()).token
   const configResponse = await (await request('/admin/config', { headers: { Cookie: cookie } })).text()

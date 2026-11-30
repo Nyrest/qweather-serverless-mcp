@@ -306,6 +306,7 @@ function Console() {
           {tab === 'apis' && <ApiPanel t={t} locale={locale} origin={origin} apis={config.apis} />}
           {tab === 'tokens' && <TokensPanel t={t} locale={locale} origin={origin} tokens={config.tokens} tools={config.tools} refresh={refresh} />}
           {tab === 'settings' && <SettingsPanel t={t} locale={locale} settings={config.settings} schedule={config.schedule} refresh={refresh} onLogout={() => void logout()}
+            locationSearchEnabled={config.credentials.length > 0}
             preferences={<div className="pref-rows">
               <div className="pref-row"><span><strong>{t.language}</strong><small>{t.languageHint}</small></span><LanguageSelect locale={locale} t={t} onLocale={changeLocale} align="end" /></div>
               <div className="pref-row"><span><strong>{t.appearance}</strong><small>{t.appearanceHint}</small></span><ThemeSwitch theme={theme} t={t} onTheme={changeTheme} stretch /></div>
